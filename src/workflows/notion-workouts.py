@@ -290,11 +290,75 @@ def _is_list_item(line: str) -> bool:
     return line.lstrip().startswith(("-", "*", "•", "☐", "☑"))
 
 
+COOLDOWN_PHRASE = re.compile(r"retour\s*au\s*calme|cool[\s-]*down", re.IGNORECASE)
+SEGMENT_SPLIT = re.compile(r"(\+|;|(?<!km)/(?!h\b))")
+
+
+def _mentions_cooldown(text: str) -> bool:
+    return bool(COOLDOWN_PHRASE.search(_fold_text(text)))
+
+
+def _is_cooldown_cell(text: str) -> bool:
+    """Case de tableau qui EST un retour au calme (et pas une longue description qui en parle)."""
+    text = text.strip()
+    return _mentions_cooldown(text) and (
+        len(text) <= 40 or bool(re.match(r"^(?:retouraucalme|cooldown)", normalize_name(text)))
+    )
+
+
+def _remove_cooldown(line: str) -> str:
+    """Retire de la ligne tout ce qui parle de « retour au calme » : on n'en garde aucun."""
+    if not _mentions_cooldown(line):
+        return line
+    cells = _table_row_cells(line)
+    if cells:
+        # Une case « retour au calme » dans un tableau : toute la ligne est ignorée.
+        return "" if any(_is_cooldown_cell(cell) for cell in cells) else line
+    parts = SEGMENT_SPLIT.split(line)  # texte, séparateur, texte, séparateur, texte…
+    kept: list[str] = []
+    for index in range(0, len(parts), 2):
+        if _mentions_cooldown(parts[index]):
+            continue
+        if kept and index > 0:
+            kept.append(parts[index - 1])
+        kept.append(parts[index])
+    result = "".join(kept).strip(" +;/,:-")
+    if result.count("(") > result.count(")"):
+        result += ")"
+    return result if re.search(r"\w", result) else ""
+
+
+def _drop_cooldown_steps(steps: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+    """Filet de sécurité : aucune étape « retour au calme » ne part sur la montre."""
+    kept: list[dict[str, Any]] = []
+    removed = False
+    for step in steps:
+        if step.get("type") == "RepeatGroupDTO":
+            children, child_removed = _drop_cooldown_steps(step.get("workoutSteps", []))
+            removed = removed or child_removed
+            if not children:
+                removed = True
+                continue
+            step["workoutSteps"] = children
+            kept.append(step)
+            continue
+        head = step.get("description", "").split(" — ")[0].split(" · ")[:2]
+        is_cooldown = step.get("stepType", {}).get("stepTypeKey") == "cooldown" or any(
+            _mentions_cooldown(part) for part in head
+        )
+        if is_cooldown:
+            removed = True
+            continue
+        kept.append(step)
+    return kept, removed
+
+
 def _training_lines(lines: list[str]) -> list[str]:
     selected: list[str] = []
     active = False
     skip_context_value = False
     skip_until_heading = False
+    skip_cooldown = False
     has_plan_heading = any(_is_plan_heading(_clean_plan_line(raw)) for raw in lines)
     for raw_line in lines:
         list_item = _is_list_item(raw_line)
@@ -302,8 +366,30 @@ def _training_lines(lines: list[str]) -> list[str]:
         if not line:
             continue
         normalized = normalize_name(line)
-        if re.match(r"^(?:retouraucalme|bilandelaseance|bilan)\b", normalized):
+        if re.match(r"^(?:retouraucalme|cooldown)", normalized) or re.match(
+            r"^(?:bilandelaseance|bilan)\b", normalized
+        ):
             break
+        if skip_cooldown:
+            if _is_plan_heading(line) or normalized.startswith(
+                ("bloc", "atelier", "circuit", "partie", "phase")
+            ):
+                skip_cooldown = False
+            else:
+                continue  # contenu d'une section « retour au calme » : on ne garde rien
+        if _mentions_cooldown(line):
+            if (
+                not list_item
+                and not _table_row_cells(line)
+                and not DURATION_TOKEN.search(line)
+                and not REPEAT_TOKEN.search(line)
+            ):
+                skip_cooldown = True  # titre de section « … retour au calme » : on saute la section
+                continue
+            line = _remove_cooldown(line)
+            if not line:
+                continue
+            normalized = normalize_name(line)
         if skip_context_value:
             if not _is_plan_heading(line):
                 # Un bloc « Objectif » peut avoir plusieurs puces : on les ignore toutes
@@ -1250,9 +1336,12 @@ def _generic_workout(
 ) -> tuple[dict[str, Any], str]:
     page_marker = page_id.replace("-", "").casefold()[:PAGE_MARKER_LENGTH]
     digest = hashlib.sha256(
-        ("structured-workout-v7\n" + title + "\n" + discipline_text + "\n" + source_text).encode("utf-8")
+        ("structured-workout-v8\n" + title + "\n" + discipline_text + "\n" + source_text).encode("utf-8")
     ).hexdigest()[:HASH_LENGTH]
     marker = f"[NTN:{page_marker}:{digest}:P]"
+    steps, removed_cooldown = _drop_cooldown_steps(steps)
+    if removed_cooldown:
+        _renumber_steps(steps)
     if not steps:
         raise ValueError("Aucune consigne exploitable dans cette séance.")
 
@@ -1423,7 +1512,6 @@ DISTANCE_TOKEN = re.compile(
     r"(\d+(?:[.,]\d+)?)\s*(km|mètres?|metres?|m)(?![A-Za-zÀ-ÿ])", re.IGNORECASE
 )
 RECOVERY_WORD = re.compile(r"r(?:é|e)cup|repos", re.IGNORECASE)
-COOLDOWN_LABEL = re.compile(r"retour au calme|transition|cooldown|cool-down", re.IGNORECASE)
 
 
 def _plan_table_columns(cells: list[str]) -> dict[str, int] | None:
@@ -1483,11 +1571,10 @@ def _plan_table_rows(plan_lines: list[str]) -> list[dict[str, str]]:
             if not label:
                 continue
             content = cell("content")
-            row_kind = (
-                "cooldown" if COOLDOWN_LABEL.search(f"{label} {content}") else kind
-            )
+            if any(_is_cooldown_cell(text) for text in (cell("label"), cell("block"), content)):
+                continue  # aucune ligne « retour au calme » n'est gardée
             rows.append({
-                "kind": row_kind,
+                "kind": kind,
                 "label": label,
                 "content": content,
                 "description": cell("description"),
@@ -1979,7 +2066,7 @@ def _build_strength_workout(
     warmup_steps: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], str]:
     compact_page_id = page_id.replace("-", "").casefold()
-    digest = hashlib.sha256(("structured-workout-v7\n" + title + "\n" + source_text).encode("utf-8")).hexdigest()[:HASH_LENGTH]
+    digest = hashlib.sha256(("structured-workout-v8\n" + title + "\n" + source_text).encode("utf-8")).hexdigest()[:HASH_LENGTH]
     page_marker = compact_page_id[:PAGE_MARKER_LENGTH]
     marker = f"[NTN:{page_marker}:{digest}:P]"
     workout_name = f"{title[:48].rstrip()} {marker}"[:100]
@@ -2007,6 +2094,7 @@ def _build_strength_workout(
         else:
             steps.extend(children)
 
+    steps, _ = _drop_cooldown_steps(steps)
     _renumber_steps(steps)
     if not steps:
         raise ValueError("Aucune étape d'exercice Garmin n'a pu être créée.")
