@@ -359,6 +359,7 @@ def _training_lines(lines: list[str]) -> list[str]:
     skip_context_value = False
     skip_until_heading = False
     skip_cooldown = False
+    skip_garmin_format = False
     has_plan_heading = any(_is_plan_heading(_clean_plan_line(raw)) for raw in lines)
     for raw_line in lines:
         list_item = _is_list_item(raw_line)
@@ -370,6 +371,17 @@ def _training_lines(lines: list[str]) -> list[str]:
             r"^(?:bilandelaseance|bilan)\b", normalized
         ):
             break
+        if normalized.startswith("formatgarmin"):
+            # Section « Format Garmin Connect » : la même séance réécrite pour la montre.
+            # La lire en plus du programme envoyait chaque étape deux fois.
+            if selected:
+                break
+            skip_garmin_format = True  # placée avant le programme : on saute seulement la section
+            continue
+        if skip_garmin_format:
+            if not _is_plan_heading(line):
+                continue
+            skip_garmin_format = False
         if skip_cooldown:
             if _is_plan_heading(line) or normalized.startswith(
                 ("bloc", "atelier", "circuit", "partie", "phase")
