@@ -370,6 +370,10 @@ def _training_lines(lines: list[str]) -> list[str]:
             r"^(?:bilandelaseance|bilan)\b", normalized
         ):
             break
+        if normalized.startswith("formatgarmin"):
+            # « Format Garmin Connect » : mémo de saisie pour l'utilisateur (durées, « Appui sur
+            # Lap »…), pas des exercices. Le lire créerait des étapes en double ou fausses.
+            break
         if skip_cooldown:
             if _is_plan_heading(line) or normalized.startswith(
                 ("bloc", "atelier", "circuit", "partie", "phase")
@@ -1336,7 +1340,7 @@ def _generic_workout(
 ) -> tuple[dict[str, Any], str]:
     page_marker = page_id.replace("-", "").casefold()[:PAGE_MARKER_LENGTH]
     digest = hashlib.sha256(
-        ("structured-workout-v8\n" + title + "\n" + discipline_text + "\n" + source_text).encode("utf-8")
+        ("structured-workout-v9\n" + title + "\n" + discipline_text + "\n" + source_text).encode("utf-8")
     ).hexdigest()[:HASH_LENGTH]
     marker = f"[NTN:{page_marker}:{digest}:P]"
     steps, removed_cooldown = _drop_cooldown_steps(steps)
@@ -2066,7 +2070,7 @@ def _build_strength_workout(
     warmup_steps: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], str]:
     compact_page_id = page_id.replace("-", "").casefold()
-    digest = hashlib.sha256(("structured-workout-v8\n" + title + "\n" + source_text).encode("utf-8")).hexdigest()[:HASH_LENGTH]
+    digest = hashlib.sha256(("structured-workout-v9\n" + title + "\n" + source_text).encode("utf-8")).hexdigest()[:HASH_LENGTH]
     page_marker = compact_page_id[:PAGE_MARKER_LENGTH]
     marker = f"[NTN:{page_marker}:{digest}:P]"
     workout_name = f"{title[:48].rstrip()} {marker}"[:100]
