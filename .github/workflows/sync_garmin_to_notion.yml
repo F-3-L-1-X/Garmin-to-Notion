@@ -24,7 +24,7 @@ jobs:
       contents: read
     env:
       # Fichier où le script dépose le jeton Garmin renouvelé (jamais affiché dans les logs).
-      GARMIN_TOKEN_EXPORT_PATH: ${{ runner.temp }}/garmin_token_renouvele.json
+      GARMIN_TOKEN_EXPORT_PATH: /tmp/garmin_token_renouvele.json
       # « true » seulement si le secret GARMIN_SECRET_WRITER_TOKEN existe (voir README_AUTH_SETUP.md).
       CAN_SAVE_TOKEN: ${{ secrets.GARMIN_SECRET_WRITER_TOKEN != '' }}
     steps:
