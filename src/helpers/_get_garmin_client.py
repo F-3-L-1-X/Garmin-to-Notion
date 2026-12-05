@@ -1,3 +1,5 @@
+import atexit
+import json
 import os
 import time
 from dataclasses import dataclass
@@ -33,8 +35,52 @@ def get_garmin_client() -> tuple[Garmin, GarminConfiguration]:
     return garmin_client, garmin_configuration
 
 
+def _refresh_token_of(token_json: str) -> str | None:
+    try:
+        data = json.loads(token_json)
+    except (TypeError, ValueError):
+        return None
+    value = data.get("di_refresh_token") if isinstance(data, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
+def _read_exported_token(path: str) -> str | None:
+    """Jeton renouvelé par une étape précédente du même lancement (plus récent que le secret)."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            content = handle.read().strip()
+    except OSError:
+        return None
+    return content if _refresh_token_of(content) else None
+
+
+def _export_token_at_exit(garmin_client: Garmin, original_token: str, path: str) -> None:
+    """À la fin du script, enregistre le jeton si Garmin en a donné un nouveau (renouvellement).
+
+    Le workflow GitHub le copie ensuite dans le secret GARMIN_AUTH_TOKEN, pour que
+    le prochain lancement reparte du jeton le plus récent. Le jeton n'est jamais affiché.
+    """
+    def export() -> None:
+        try:
+            current = garmin_client.client.dumps()
+            new_refresh = _refresh_token_of(current)
+            if not new_refresh or new_refresh == _refresh_token_of(original_token):
+                return
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(current)
+            print("Jeton Garmin renouvelé : prêt à être sauvegardé dans le secret GitHub.")
+        except Exception as error:  # ne jamais faire échouer la synchro pour ça
+            print(f"Sauvegarde du jeton Garmin renouvelé impossible : {type(error).__name__}")
+
+    atexit.register(export)
+
+
 def _get_garmin_client() -> Garmin:
     garmin_auth_token = os.getenv("GARMIN_AUTH_TOKEN")
+    export_path = os.getenv("GARMIN_TOKEN_EXPORT_PATH")
+    if export_path:
+        garmin_auth_token = _read_exported_token(export_path) or garmin_auth_token
 
     if not garmin_auth_token:
         raise ValueError(
@@ -58,6 +104,8 @@ def _get_garmin_client() -> Garmin:
         garmin_client = Garmin()
         try:
             garmin_client.login(tokenstore=garmin_auth_token)
+            if export_path:
+                _export_token_at_exit(garmin_client, garmin_auth_token, export_path)
             return garmin_client
         except (GarminConnectAuthenticationError, GarminConnectConnectionError) as error:
             last_error = error

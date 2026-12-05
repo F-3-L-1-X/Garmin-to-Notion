@@ -52,3 +52,15 @@ your Garmin password or explicitly revoke access from your Garmin account settin
 If the workflow suddenly fails with a **401 error**, this means Garmin has invalidated your session — most likely
 because you changed your Garmin password or Garmin detected unusual activity on your account. Simply repeat the steps
 above to generate a new token and update the secret.
+
+## Garder le jeton le plus longtemps possible (facultatif) :recycle:
+
+Garmin peut renouveler le jeton pendant une exécution. Pour que le workflow sauvegarde automatiquement la version
+renouvelée dans le secret `GARMIN_AUTH_TOKEN` :
+
+1. Sur GitHub : **Settings (ton profil) → Developer settings → Personal access tokens → Fine-grained tokens →
+   Generate new token**.
+2. Choisis ce seul dépôt, et dans *Repository permissions* donne **Secrets : Read and write** (rien d'autre).
+3. Copie le jeton obtenu, puis crée un secret de dépôt nommé `GARMIN_SECRET_WRITER_TOKEN` avec cette valeur.
+
+Sans ce secret, rien ne change : le workflow fonctionne comme avant.

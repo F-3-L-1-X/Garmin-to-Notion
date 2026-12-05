@@ -22,6 +22,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      # Fichier où le script dépose le jeton Garmin renouvelé (jamais affiché dans les logs).
+      GARMIN_TOKEN_EXPORT_PATH: ${{ runner.temp }}/garmin_token_renouvele.json
+      # « true » seulement si le secret GARMIN_SECRET_WRITER_TOKEN existe (voir README_AUTH_SETUP.md).
+      CAN_SAVE_TOKEN: ${{ secrets.GARMIN_SECRET_WRITER_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Set up uv
@@ -45,3 +50,14 @@ jobs:
           NOTION_DATA_SOURCE_ID: ${{ secrets.NOTION_DATA_SOURCE_ID }}
           GARMIN_ACTIVITIES_FETCH_LIMIT: ${{ inputs.GARMIN_ACTIVITIES_FETCH_LIMIT || '10' }}
         run: uv run python -m src.workflows.garmin-activities
+      - name: Sauvegarder le jeton Garmin renouvelé
+        if: ${{ always() && env.CAN_SAVE_TOKEN == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GARMIN_SECRET_WRITER_TOKEN }}
+        run: |
+          if [ -s "$GARMIN_TOKEN_EXPORT_PATH" ]; then
+            gh secret set GARMIN_AUTH_TOKEN --repo "$GITHUB_REPOSITORY" < "$GARMIN_TOKEN_EXPORT_PATH"
+            echo "Secret GARMIN_AUTH_TOKEN mis à jour avec le jeton renouvelé."
+          else
+            echo "Pas de nouveau jeton à sauvegarder."
+          fi
